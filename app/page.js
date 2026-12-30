@@ -365,22 +365,41 @@ async function deletePhoto(url){
 }
 function photoSrc(url){ return url || null; }
 
+// Sans session valide, l'API répond 401 : on renvoie vers l'écran de connexion.
+async function fetchState(options){
+  const res = await fetch('/api/state', options);
+  if (res.status === 401) window.location.replace('/connexion');
+  return res;
+}
+
+// Renvoie true si les données sont chargées. En cas d'échec, on n'affiche
+// surtout pas les données d'exemple : la première modification les
+// enregistrerait par-dessus les vraies données de la maison.
 async function loadState(){
   try{
-    const res = await fetch('/api/state');
+    const res = await fetchState();
+    if (res.status === 401) return false;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state = data.value ? hydrateState(JSON.parse(data.value)) : seedState();
   }catch(e){
-    state = seedState();
+    console.error('Chargement impossible', e);
+    document.getElementById('app').innerHTML = `
+      <div class="m-auto p-5 text-center">
+        <p class="mb-4">Impossible de charger les données de la maison.</p>
+        <a href="/" class="btn-primary text-sm px-4 py-2 rounded inline-block">Réessayer</a>
+      </div>`;
+    return false;
   }
   render();
   startPolling();
+  return true;
 }
 
 function startPolling(){
   setInterval(async ()=>{
     try{
-      const res = await fetch('/api/state');
+      const res = await fetchState();
       const data = await res.json();
       console.log('🔄 Poll reçu:', new Date().toLocaleTimeString());
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
@@ -400,9 +419,10 @@ function saveState(){
 
 async function flushSave(){
   clearTimeout(saveTimer);
+  if (!state) return; // rien de chargé : ne pas écraser les données enregistrées
   console.log('💾 Sauvegarde envoyée:', new Date().toLocaleTimeString());
   try{
-    const res = await fetch('/api/state', {
+    const res = await fetchState({
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ value: JSON.stringify(state) })
     });
@@ -1906,6 +1926,12 @@ function renderSettings(){
     <div class="text-[10px] text-[var(--text-low)] font-mono mt-2">
       Exporter copie toutes vos données (hors photos) dans le presse-papier — collez-les dans une note pour les garder en sécurité.
     </div>
+  </div>
+  <div class="panel rounded-lg p-4 mb-4">
+    <div class="badge text-[var(--text-low)] mb-3">ACCÈS</div>
+    <form method="post" action="/api/deconnexion">
+      <button type="submit" class="btn-ghost text-xs px-3 py-1.5 rounded text-[var(--red)]">Se déconnecter de JARVIS sur cet appareil</button>
+    </form>
   </div>
   <div class="panel rounded-lg p-4">
     <div class="badge text-[var(--text-low)] mb-3">NOTIFICATIONS & SYNCHRONISATION</div>
@@ -3437,7 +3463,8 @@ click('[data-action="add-event"]', ()=> openPrompt({
   }));
 }
 
-loadState().then(()=>{
+loadState().then((loaded)=>{
+  if (!loaded) return;
   fetchWeather();
   syncGoogleCalendar();
   checkSeasonalReminder();

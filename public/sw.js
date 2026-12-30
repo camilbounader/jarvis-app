@@ -19,8 +19,11 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        const resClone = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, resClone));
+        // Ni erreur ni redirection vers la connexion dans la copie hors ligne
+        if (res.ok && !res.redirected) {
+          const resClone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, resClone));
+        }
         return res;
       })
       .catch(() => caches.match(event.request))

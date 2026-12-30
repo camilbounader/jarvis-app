@@ -20,6 +20,10 @@ You can start editing the page by modifying `app/page.js`. The page auto-updates
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Accès
+
+L'application est protégée par un mot de passe commun à la maison. Définis la variable d'environnement `JARVIS_PASSWORD` (12 caractères minimum) dans Vercel, puis redéploie. Sans elle, l'application reste verrouillée. Changer le mot de passe déconnecte tous les appareils.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

@@ -24,6 +24,13 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 
 L'application est protégée par un mot de passe commun à la maison. Définis la variable d'environnement `JARVIS_PASSWORD` (12 caractères minimum) dans Vercel, puis redéploie. Sans elle, l'application reste verrouillée. Changer le mot de passe déconnecte tous les appareils.
 
+Autres variables, facultatives :
+
+- `GEMINI_PLAFOND` : dépense Gemini au plus par mois, en dollars (5 par défaut). `GEMINI_MODEL` : modèle à essayer en premier.
+- `NEBULEUSE_CLE` : même valeur que dans SCI Bounader. Ouvre `/api/depot` (recevoir un papier ou un contrat) et `/api/resume` (tâches de Camil, une fois le grand tri fini). Sans elle, les deux sont fermés.
+
+Les papiers et les contrats sont dans la base (`lib/coffre.js`), jamais sur un lien public. Un contrat ne contient jamais la part ni le budget d'une personne.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

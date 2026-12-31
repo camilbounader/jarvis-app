@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'; import test from 'node:test';
 import { aRevoir, appliquerTri, remettre, creerProjetPergola, pergolaAFaire, NOTE_PERGOLA } from '../lib/tri.js';
 const J = '2026-12-31';
-const etat = () => ({
+const etat = () => ({ triFini:'2026-12-30',
   zones:[{ id:'zp', name:'Potager', parentZoneId:'zj' }, { id:'zj', name:'Jardin', parentZoneId:null }],
   plants:[{ id:'t', name:'Plants de tomates', zoneId:'zc' }, { id:'b', name:'Bac en bois', zoneId:'zp' }, { id:'l', name:'Lavande', zoneId:'zj' }, { id:'p', name:'Pergola', zoneId:'zj', notes:'' }],
   tasks:[{ id:'v', title:'Tonte', dueDate:'2026-08-01' }, { id:'n', title:'Poubelles', dueDate:J }, { id:'c', title:'Réparer la canisse de la pergola', dueDate:J }],
@@ -21,3 +21,7 @@ test('retirer archive, garder ne repropose pas, remettre rend tout', () => {
   remettre(s, 'objet:t'); assert.deepEqual(s.plants.find(p=>p.id==='t'), avant); assert.equal(s.archive.length, 1); assert.equal(cles(s)['objet:t'], undefined);
 });
 test('le projet pergola se crée une seule fois', () => { const s = etat(); creerProjetPergola(s, 'a', J); creerProjetPergola(s, 'b', J); assert.equal(s.projects.length, 1); assert.equal(pergolaAFaire(s), false); assert.equal(s.plants.find(p=>p.id==='p').notes, NOTE_PERGOLA); assert.equal(cles(s)['projet:a'], undefined); });
+test('premier tri : toutes les tâches passent en revue, une seule fois', () => {
+  const s = { ...etat(), triFini:undefined }; s.recurringTasks.push({ id:'m', title:'Ménage' }); const c = cles(s); assert.equal(c['tache:n'], false); assert.equal(c['recurrente:m'], false);
+  appliquerTri(s, c, J); assert.equal(s.triFini, J); s.tasks.push({ id:'neuve', title:'Vitres', dueDate:J }); assert.deepEqual(aRevoir(s, J), []);
+});

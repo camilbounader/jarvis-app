@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { aRevoir, appliquerTri, remettre, creerProjetPergola, pergolaAFaire, PROJET_PERGOLA } from "../lib/tri";
+import { CONSIGNE, DEMANDE_GEMINI, adresseSure, ajouterAuProjet, bilan, duree, lireProjet, memoire, planifier } from "../lib/projet";
 
 export default function Home() {
   useEffect(() => {
@@ -470,6 +471,9 @@ function checkStatusBarTriggers(s){
     });
   });
 }
+
+// Une étape de projet passée dans les tâches se coche avec sa tâche.
+function cocherEtape(s, taskId){ s.projects.forEach(p=> (p.steps||[]).forEach(x=>{ if (x.taskId===taskId) x.done = true; })); }
 
 function mutate(fn){ fn(state); checkStatusBarTriggers(state); saveState(); render(); }
 
@@ -1644,6 +1648,9 @@ function allDayItemsFor(dateStr){
   state.tasks.filter(t=>t.dueDate===dateStr).forEach(t=>{
     items.push({ id:'t-'+t.id, title:t.title, kind:'tâche', color:'var(--cyan)' });
   });
+  state.projects.forEach(p=> (p.steps||[]).filter(x=> x.date===dateStr && !x.done && !x.taskId).forEach(x=>{
+    items.push({ id:'p-'+x.id, title:echapper(x.title), kind:'projet', color:'var(--green)' });
+  }));
   state.events.filter(e=>e.start===dateStr).forEach(e=>{
     items.push({ id:'e-'+e.id, title:e.title, kind:e.category, color:'var(--amber)' });
   });
@@ -1902,6 +1909,19 @@ let jarvisTab = (typeof localStorage !== 'undefined' && localStorage.getItem('ja
 let auditBusy = false;
 let pendingAuditPhoto = {}; // { [questionId]: dataUrl }
 
+let usageIa = null;
+async function afficherUsageIa(){
+  const montrer = ()=>{ const el = document.getElementById('usage-ia'); if (el) el.textContent = usageIa; };
+  if (usageIa) montrer();
+  try{
+    const res = await fetch('/api/usage-ia');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const u = await res.json(), d = (n)=> `${n.toLocaleString('fr-FR', { minimumFractionDigits:2, maximumFractionDigits:2 })} $`;
+    usageIa = `Ce mois-ci : environ ${d(u.cout)} sur ${d(u.plafond)}, pour ${u.appels} demande${u.appels>1?'s':''}. Au-delà, JARVIS attend le mois suivant.`;
+  }catch(e){ usageIa = usageIa || 'Consommation indisponible pour le moment.'; }
+  montrer();
+}
+
 function renderSettings(){
   const labels = {
     googleCalendarSync: "Importer automatiquement les indisponibilités depuis Google Calendar",
@@ -1938,6 +1958,10 @@ function renderSettings(){
     <div class="text-[10px] text-[var(--text-low)] font-mono mt-2">
       Exporter copie toutes vos données (hors photos) dans le presse-papier — collez-les dans une note pour les garder en sécurité.
     </div>
+  </div>
+  <div class="panel rounded-lg p-4 mb-4">
+    <div class="badge text-[var(--text-low)] mb-3">GEMINI</div>
+    <div id="usage-ia" class="text-sm">Lecture en cours…</div>
   </div>
   <div class="panel rounded-lg p-4 mb-4">
     <div class="badge text-[var(--text-low)] mb-3">LE GRAND TRI</div>
@@ -2036,6 +2060,7 @@ function renderProjectsTab(){
   const active = state.projects.filter(p=>p.status==='active');
 
   return `
+  <button data-action="import-project" class="btn-primary text-sm px-4 py-2 rounded mb-6">Reprendre une conversation Gemini</button>
   <div class="flex items-center justify-between mb-4">
     <div class="text-xs font-mono text-[var(--text-low)] tracking-widest">SUGGESTIONS DE JARVIS</div>
     <button data-action="suggest-projects" class="text-xs text-[var(--cyan)] hover:underline">${projectsBusy ? 'JARVIS réfléchit…' : '+ Proposer des projets'}</button>
@@ -2072,47 +2097,148 @@ function renderProjectsTab(){
 }
 
 function renderProjectDetail(p){
+  const b = bilan(p), steps = p.steps || [], euros = (n)=> n.toLocaleString('fr-FR', { style:'currency', currency:'EUR' });
+  const aMettre = steps.filter(x=> x.date && !x.done && !x.taskId).length;
   return `
   <button data-action="close-project" class="text-xs text-[var(--cyan)] hover:underline mb-3">← Tous les projets</button>
   <div class="flex flex-wrap gap-3 items-center justify-between mb-4">
-    <h2 class="font-hud text-xl font-700">${p.name}</h2>
-    <div class="flex gap-2">
+    <h2 class="font-hud text-xl font-700">${echapper(p.name)}</h2>
+    <div class="flex flex-wrap gap-2">
+      <button data-action="import-project" data-id="${p.id}" class="btn-primary text-xs px-3 py-1.5 rounded">Reprendre une conversation Gemini</button>
       <button data-action="rename-project" data-id="${p.id}" class="btn-ghost text-xs px-3 py-1.5 rounded">Renommer</button>
       <button data-action="delete-project" data-id="${p.id}" class="btn-ghost text-xs px-3 py-1.5 rounded text-[var(--red)]">Supprimer</button>
     </div>
   </div>
 
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-    <div class="lg:col-span-2 flex flex-col h-[60vh]">
-      <div id="project-chat-log" class="flex-1 overflow-y-auto space-y-3 panel rounded-lg p-4 mb-3">
-        ${p.chat.map(m=>`
-          <div class="flex ${m.role==='user'?'justify-end':'justify-start'}">
-            <div class="max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.role==='user' ? 'bg-[var(--cyan-dim)] text-[var(--text-hi)]' : 'bg-[var(--bg-0)] border border-[var(--panel-border)]'}" style="white-space:pre-wrap">${m.text}</div>
-          </div>
-        `).join('') || `<div class="text-sm text-[var(--text-low)]">Décrivez le projet à JARVIS pour commencer à le préparer.</div>`}
-        ${projectChatBusy ? `<div class="text-xs text-[var(--text-low)] font-mono">JARVIS réfléchit…</div>` : ''}
-      </div>
-      <div class="flex gap-2">
-        <input id="project-input" type="text" placeholder="Discutez du projet avec JARVIS…" class="flex-1 min-w-0 rounded-md px-3 py-2 text-sm">
-        <button data-action="project-send" data-id="${p.id}" class="btn-primary rounded-md px-4 text-sm">Envoyer</button>
-      </div>
-    </div>
+  ${p.summary ? `<p class="text-sm text-[var(--text-mid)] mb-4">${echapper(p.summary)}</p>` : ''}
 
-    <div class="panel rounded-lg p-4">
-      <div class="badge text-[var(--text-low)] mb-3">MATÉRIEL À ACHETER</div>
-      <div class="space-y-1 mb-3">
-        ${p.materials.length ? p.materials.map(m=>`
-          <label class="flex items-center gap-2 text-sm ${m.bought?'opacity-40 line-through':''}">
-            <input type="checkbox" ${m.bought?'checked':''} data-action="toggle-material" data-project="${p.id}" data-mat="${m.id}">
-            <span class="flex-1">${m.name}</span>
-            <button data-action="delete-material" data-project="${p.id}" data-mat="${m.id}" class="text-[var(--text-low)] hover:text-[var(--red)] text-xs">✕</button>
-          </label>
-        `).join('') : `<div class="text-xs text-[var(--text-low)]">Rien pour l'instant — JARVIS peut l'alimenter au fil de la discussion.</div>`}
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+    <section class="panel rounded-lg p-4">
+      <h3 class="font-semibold text-sm">Étapes</h3>
+      ${steps.length ? `
+      <p class="text-xs text-[var(--text-mid)] mt-1 mb-3">${b.minutesRestantes ? `Encore ${duree(b.minutesRestantes)} sur ${duree(b.minutes)}` : 'Tout est fait'}</p>
+      <div class="space-y-3 mb-4">
+        ${steps.map(x=>`
+        <div class="flex items-start gap-3">
+          <input type="checkbox" aria-label="Fait : ${echapper(x.title)}" data-action="toggle-step" data-project="${p.id}" data-step="${x.id}" ${x.done?'checked':''} class="w-5 h-5 mt-0.5 shrink-0 accent-[var(--cyan)]">
+          <div class="flex-1 min-w-0 ${x.done?'opacity-50':''}">
+            <div class="text-sm break-words">${echapper(x.title)}</div>
+            ${x.detail ? `<div class="text-xs text-[var(--text-mid)] break-words">${echapper(x.detail)}</div>` : ''}
+            <div class="text-xs text-[var(--text-mid)]">${x.date ? `${fmtDate(x.date)} · ` : ''}${x.estimated ? 'environ ' : ''}${duree(x.minutes)}</div>
+          </div>
+          <button data-action="delete-step" aria-label="Retirer ${echapper(x.title)}" data-project="${p.id}" data-step="${x.id}" class="text-[var(--text-mid)] hover:text-[var(--red)] text-sm px-2">✕</button>
+        </div>`).join('')}
       </div>
-      <button data-action="add-material" data-project="${p.id}" class="btn-ghost text-xs px-2 py-1.5 rounded w-full">+ Ajouter un article</button>
+      <div class="flex flex-wrap gap-2">
+        <button data-action="plan-project" data-id="${p.id}" class="btn-ghost text-xs px-3 py-2 rounded">${steps.some(x=>x.date) ? 'Refaire le planning' : 'Faire le planning'}</button>
+        ${aMettre ? `<button data-action="project-to-tasks" data-id="${p.id}" class="btn-ghost text-xs px-3 py-2 rounded">Ajouter aux tâches de la maison (${aMettre})</button>` : ''}
+      </div>` : `<p class="text-xs text-[var(--text-mid)] mt-1">Aucune étape. Reprends une conversation Gemini, ou demande-les à JARVIS plus bas.</p>`}
+    </section>
+
+    <section class="panel rounded-lg p-4">
+      <h3 class="font-semibold text-sm">Liste d'achats</h3>
+      ${b.total ? `<p class="text-xs text-[var(--text-mid)] mt-1">${euros(b.total)} en tout, reste ${euros(Math.max(0, b.total - b.achete))}${b.sansPrix ? `, sans compter ${b.sansPrix} article${b.sansPrix>1?'s':''} sans prix` : ''}</p>` : ''}
+      <div class="space-y-3 my-3">
+        ${p.materials.length ? p.materials.map(m=>{
+          const lien = adresseSure(m.link), image = adresseSure(m.image);
+          return `
+          <div class="flex items-start gap-3">
+            <input type="checkbox" aria-label="Acheté : ${echapper(m.name)}" ${m.bought?'checked':''} data-action="toggle-material" data-project="${p.id}" data-mat="${m.id}" class="w-5 h-5 mt-0.5 shrink-0 accent-[var(--cyan)]">
+            ${image ? `<img src="${echapper(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-12 h-12 object-cover rounded shrink-0">` : ''}
+            <div class="flex-1 min-w-0">
+              <div class="text-sm break-words ${m.bought?'opacity-50 line-through':''}">${echapper(m.name)}${m.qty ? ` <span class="text-[var(--text-mid)]">${echapper(m.qty)}</span>` : ''}</div>
+              <div class="text-xs text-[var(--text-mid)]">${m.price != null ? euros(m.price) : 'Prix inconnu'} · <a href="${echapper(lien || `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(m.name)}`)}" target="_blank" rel="noreferrer" class="text-[var(--cyan)] underline">${lien ? `Voir le produit${m.linkToCheck ? ' (à vérifier)' : ''}` : 'Chercher'}</a> · <button data-action="edit-material" data-project="${p.id}" data-mat="${m.id}" class="underline">Modifier</button></div>
+            </div>
+            <button data-action="delete-material" aria-label="Retirer ${echapper(m.name)}" data-project="${p.id}" data-mat="${m.id}" class="text-[var(--text-mid)] hover:text-[var(--red)] text-sm px-2">✕</button>
+          </div>`;
+        }).join('') : `<p class="text-xs text-[var(--text-mid)]">Rien pour l'instant.</p>`}
+      </div>
+      <button data-action="add-material" data-project="${p.id}" class="btn-ghost text-xs px-3 py-2 rounded">Ajouter un article</button>
+    </section>
+  </div>
+
+  ${(p.questions||[]).length ? `
+  <section class="panel rounded-lg p-4 mb-4">
+    <h3 class="font-semibold text-sm mb-2">Reste à décider</h3>
+    <div class="space-y-2">
+      ${p.questions.map((q,i)=>`<div class="flex items-start gap-3 text-sm"><span class="flex-1 min-w-0 break-words">${echapper(q)}</span><button data-action="settle-question" data-project="${p.id}" data-index="${i}" class="btn-ghost text-xs px-3 py-1.5 rounded shrink-0">Décidé</button></div>`).join('')}
     </div>
+  </section>` : ''}
+
+  <h3 class="font-semibold text-sm mb-2">En parler avec JARVIS</h3>
+  <div id="project-chat-log" class="overflow-y-auto max-h-[50vh] space-y-3 panel rounded-lg p-4 mb-3">
+    ${p.chat.map(m=>`
+      <div class="flex ${m.role==='user'?'justify-end':'justify-start'}">
+        <div class="max-w-[80%] rounded-lg px-3 py-2 text-sm break-words ${m.role==='user' ? 'bg-[var(--cyan-dim)] text-[var(--text-hi)]' : 'bg-[var(--bg-0)] border border-[var(--panel-border)]'}" style="white-space:pre-wrap">${echapper(m.text)}</div>
+      </div>
+    `).join('') || `<div class="text-sm text-[var(--text-mid)]">Pose une question, ou demande d'ajouter une étape ou un article.</div>`}
+    ${projectChatBusy ? `<div class="text-xs text-[var(--text-mid)]">JARVIS réfléchit…</div>` : ''}
+  </div>
+  <div class="flex gap-2">
+    <input id="project-input" type="text" placeholder="Ton message" class="flex-1 min-w-0 rounded-md px-3 py-2 text-sm">
+    <button data-action="project-send" data-id="${p.id}" class="btn-primary rounded-md px-4 text-sm">Envoyer</button>
   </div>
   `;
+}
+
+// Fenêtre « Reprendre une conversation Gemini ». Sans projectId, crée le projet.
+function openImportProject(projectId){
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 modal-backdrop flex items-center justify-center z-50 p-4';
+  modal.innerHTML = `
+    <div class="panel rounded-lg p-5 w-full max-w-lg max-h-[92vh] overflow-y-auto">
+      <h2 class="font-hud text-lg font-700 mb-3">Reprendre une conversation Gemini</h2>
+      <p class="text-sm mb-2">1. À la fin de ta conversation, colle cette demande dans Gemini. Il fait le bilan du projet.</p>
+      <button data-i="demande" class="btn-ghost text-sm px-3 py-2 rounded mb-4">Copier la demande</button>
+      <label class="block text-sm">2. Copie sa réponse et colle-la ici. Toute la conversation marche aussi.
+        <textarea data-i="texte" rows="7" class="w-full rounded px-3 py-2 text-sm mt-2"></textarea></label>
+      <label class="block text-sm mt-3">Ou choisis un fichier (PDF, texte ou capture d'écran, 3 Mo au plus)
+        <input data-i="fichier" type="file" accept="application/pdf,text/plain,image/jpeg,image/png,image/webp" class="w-full rounded px-2 py-2 text-sm mt-2"></label>
+      <p data-i="message" role="status" class="text-sm text-[var(--amber)] mt-3"></p>
+      <div class="flex gap-2 mt-4">
+        <button data-i="annuler" class="btn-ghost flex-1 rounded py-2 text-sm">Annuler</button>
+        <button data-i="valider" class="btn-primary flex-1 rounded py-2 text-sm">Créer le plan</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  const el = (n)=> modal.querySelector(`[data-i="${n}"]`), dire = (t)=>{ el('message').textContent = t; };
+  el('annuler').onclick = ()=> modal.remove();
+  el('demande').onclick = async ()=>{
+    try{ await navigator.clipboard.writeText(DEMANDE_GEMINI); el('demande').textContent = 'Demande copiée'; }
+    catch(e){ el('texte').value = DEMANDE_GEMINI; el('texte').select(); dire('Copie ce texte à la main, puis remplace-le par la réponse de Gemini.'); }
+  };
+  el('valider').onclick = async ()=>{
+    const fichier = el('fichier').files[0];
+    let source = el('texte').value.trim(), content;
+    if (!source && !fichier) return dire('Colle la conversation ou choisis un fichier.');
+    if (fichier && fichier.size > 3e6) return dire('Ce fichier dépasse 3 Mo. Colle plutôt le texte.');
+    el('valider').disabled = true; dire('JARVIS lit le projet. Cela peut prendre une minute.');
+    try{
+      if (fichier && fichier.type === 'text/plain') source = `${source}\n${await fichier.text()}`.trim();
+      if (source.length > 200000) source = source.slice(-200000); // les choix retenus sont à la fin
+      content = [{ type:'text', text: source ? `CONVERSATION :\n${source}` : 'Le projet est dans le fichier joint.' }];
+      const binaire = fichier && fichier.type !== 'text/plain';
+      if (binaire) content.unshift({ type:'image', source:{ media_type:fichier.type, data:(await fileToDataURL(fichier)).split(',')[1] } });
+      const res = await fetch('/api/jarvis-chat', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ system:CONSIGNE, messages:[{ role:'user', content }] }) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.erreur) throw Object.assign(new Error(), { simple:data.erreur });
+      const lu = lireProjet(JSON.parse(data.content[0].text.replace(/```json|```/g,'').trim()), binaire ? null : source);
+      if (!lu.etapes.length && !lu.achats.length) throw Object.assign(new Error(), { simple:"Je n'ai trouvé ni étape ni achat dans ce texte. Colle le bilan du projet." });
+      if (!modal.isConnected) return; // annulé pendant la lecture
+      modal.remove();
+      mutate(s=>{
+        let p = s.projects.find(x=>x.id===projectId);
+        if (!p){ p = { id:uid(), name:lu.nom || 'Projet repris de Gemini', status:'active', justification:null, chat:[], materials:[], steps:[], createdDate:todayISO() }; s.projects.push(p); }
+        ajouterAuProjet(p, lu, uid);
+        selectedProjectId = p.id;
+      });
+    }catch(e){
+      console.error('Reprise du projet impossible', e);
+      el('valider').disabled = false;
+      dire(e.simple || "Je n'ai pas réussi à lire ce projet. Ton texte est toujours là, réessaie dans un instant.");
+    }
+  };
 }
 
 async function suggestProjects(){
@@ -2138,25 +2264,27 @@ Propose 2 à 4 projets pertinents pour cette colocation (Camil, Luc, Clément), 
 async function sendProjectMessage(projectId, text){
   const p = state.projects.find(p=>p.id===projectId);
   if (!p) return;
+  const avant = memoire(p.chat);
   p.chat.push({ role:'user', text });
   projectChatBusy = true;
   render();
 
   const materialsList = p.materials.map(m=>m.name).join(', ') || 'aucun pour l\'instant';
   const systemPrompt = `Tu es JARVIS et tu aides à préparer le projet "${p.name}" pour la colocation de Mérignac (Camil, Luc, Clément). ${p.justification?('Contexte: '+p.justification):''}
+${p.summary?('Résumé: '+p.summary+'\n'):''}Étapes prévues: ${(p.steps||[]).map(x=>`${x.title} (${duree(x.minutes)}${x.done?', faite':''})`).join(' ; ') || 'aucune'}.
 Matériel déjà listé: ${materialsList}.
-Réponds en JSON strict: {"reply":"réponse conversationnelle en français", "materialsToAdd":["..."], "materialsToRemove":["..."]}. Les tableaux peuvent être vides. N'ajoute que du matériel vraiment évoqué dans la conversation.`;
+Réponds en JSON strict: {"reply":"réponse conversationnelle en français", "materialsToAdd":["..."], "materialsToRemove":["..."], "stepsToAdd":[{"titre":"...", "minutes":nombre}]}. Les tableaux peuvent être vides. N'ajoute que du matériel vraiment évoqué dans la conversation.`;
 
   try{
     const res = await fetch('/api/jarvis-chat', {
       method:'POST', headers:{ 'Content-Type':'application/json' },
-      body: JSON.stringify({ model:'claude-sonnet-4-6', max_tokens:800, system: systemPrompt, messages:[{ role:'user', content:text }] })
+      body: JSON.stringify({ model:'claude-sonnet-4-6', max_tokens:800, system: systemPrompt, messages:[...avant, { role:'user', content:text }] })
     });
     const data = await res.json();
     const cleaned = (data.content||[]).map(b=>b.text||'').join('').replace(/```json|```/g,'').trim();
     let parsed;
     try{ parsed = JSON.parse(cleaned); } catch(e){ parsed = { reply: cleaned || '...', materialsToAdd:[], materialsToRemove:[] }; }
-    (parsed.materialsToAdd||[]).forEach(name=> p.materials.push({ id:uid(), name, bought:false }));
+    ajouterAuProjet(p, lireProjet({ achats:(parsed.materialsToAdd||[]).map(nom=>({ nom })), etapes:parsed.stepsToAdd }, ''), uid);
     (parsed.materialsToRemove||[]).forEach(name=>{ p.materials = p.materials.filter(m=>m.name!==name); });
     p.chat.push({ role:'assistant', text: parsed.reply || '...' });
   }catch(e){
@@ -2277,6 +2405,7 @@ async function sendToJarvis(userText, images){
   jarvisBusy = true;
   const imageKeys = [];
   for (const img of images){ imageKeys.push(await storePhoto(img)); }
+  const avant = memoire(state.chat);
   state.chat.push({ role:'user', text:userText || `(${images.length} photo(s) envoyée(s))`, images: imageKeys });
   render();
   scrollChatToBottom();
@@ -2296,7 +2425,7 @@ async function sendToJarvis(userText, images){
         model:'claude-sonnet-4-6',
         max_tokens:1000,
         system: buildJarvisSystemPrompt(),
-        messages:[{ role:'user', content }],
+        messages:[...avant, { role:'user', content }],
       })
     });
     const data = await res.json();
@@ -2337,6 +2466,7 @@ function applyJarvisActions(actions){
       const idx = state.tasks.findIndex(t=>t.id===a.taskId);
       if (idx>-1){
         const t = state.tasks[idx];
+        cocherEtape(state, t.id);
         state.completedLog.push({ person: t.assignee || currentUserId, date: todayISO(), detail: t.title, category: t.category, weight: t.weight||2 });
         state.tasks.splice(idx,1);
       }
@@ -2731,6 +2861,7 @@ const TRI_GROUPES = [
   ['pergola', 'La pergola'],
   ['date', 'C\'est passé'],
   ['doute', 'Toujours d\'actualité ?'],
+  ['taches', 'Les autres tâches'],
 ];
 
 function renderTri(){
@@ -2758,7 +2889,12 @@ function renderTri(){
     const l = liste.filter(x=>x.groupe===id);
     return l.length ? `
     <section class="mb-6">
-      <h2 class="font-hud text-lg font-700 mb-2">${titre}</h2>
+      <div class="flex flex-wrap items-center gap-2 mb-2">
+        <h2 class="font-hud text-lg font-700 flex-1">${titre} (${l.length})</h2>
+        ${l.length > 1 ? `
+        <button data-action="tri-groupe" data-groupe="${id}" data-retirer="1" class="btn-ghost text-xs px-3 py-2 rounded">Tout retirer</button>
+        <button data-action="tri-groupe" data-groupe="${id}" class="btn-ghost text-xs px-3 py-2 rounded">Tout garder</button>` : ''}
+      </div>
       <div class="space-y-2">
         ${l.map(x=>`
         <label class="panel rounded-lg p-3 flex items-center gap-3 cursor-pointer">
@@ -2803,6 +2939,7 @@ function renderTri(){
 }
 
 function attachHandlers(){
+  if (document.getElementById('usage-ia')) afficherUsageIa();
   document.querySelectorAll('[data-nav]').forEach(el=>{
     el.addEventListener('click', ()=>{
   currentModule = el.dataset.nav;
@@ -2823,6 +2960,11 @@ function attachHandlers(){
 
   // Le grand tri
   change('[data-action="tri-choix"]', (e)=>{ triChoix[e.currentTarget.dataset.cle] = e.currentTarget.checked; render(); });
+  click('[data-action="tri-groupe"]', (e)=>{
+    const { groupe, retirer } = e.currentTarget.dataset;
+    aRevoir(state, todayISO()).filter(x=>x.groupe===groupe).forEach(x=>{ triChoix[x.cle] = !!retirer; });
+    render();
+  });
   click('[data-action="tri-valider"]', ()=>{
     // Exactement ce qui est à l'écran, même si les données ont changé entre-temps.
     const choix = Object.fromEntries([...document.querySelectorAll('[data-action="tri-choix"]')].map(el=> [el.dataset.cle, el.checked]));
@@ -3189,6 +3331,7 @@ Réponds en JSON strict, sans texte autour, sans markdown: {"diagnostic":"2-3 ph
       s.completedLog.push({ person:personId, date:todayISO(), detail:t.title, category:t.category, weight:t.weight||2 });
     });
     s.tasks = s.tasks.filter(x=>x.id!==t.id);
+    cocherEtape(s, t.id);
   }));
   click('[data-action="toggle-assignee"]', (e)=> mutate(s=>{
     const t = s.tasks.find(t=>t.id===e.currentTarget.dataset.id);
@@ -3520,14 +3663,17 @@ click('[data-action="add-event"]', ()=> openPrompt({
   }));
   click('[data-action="open-project"]', (e)=>{ selectedProjectId = e.currentTarget.dataset.id; render(); });
   click('[data-action="close-project"]', ()=>{ selectedProjectId = null; render(); });
-  click('[data-action="rename-project"]', (e)=> openPrompt({
-    title:'Renommer le projet',
-    fields:[{label:'Nouveau nom', value: state.projects.find(p=>p.id===e.currentTarget.dataset.id)?.name || ''}],
-    onSubmit:([name])=>{
-      if(!name) return;
-      mutate(s=>{ const p = s.projects.find(p=>p.id===e.currentTarget.dataset.id); if(p) p.name = name; });
-    }
-  }));
+  click('[data-action="rename-project"]', (e)=>{
+    const id = e.currentTarget.dataset.id;
+    openPrompt({
+      title:'Renommer le projet',
+      fields:[{label:'Nouveau nom', value: echapper(state.projects.find(p=>p.id===id)?.name)}],
+      onSubmit:([name])=>{
+        if(!name) return;
+        mutate(s=>{ const p = s.projects.find(p=>p.id===id); if(p) p.name = name; });
+      }
+    });
+  });
   click('[data-action="delete-project"]', (e)=> mutate(s=>{
     s.projects = s.projects.filter(p=>p.id!==e.currentTarget.dataset.id);
     selectedProjectId = null;
@@ -3555,14 +3701,81 @@ click('[data-action="add-event"]', ()=> openPrompt({
     const p = s.projects.find(p=>p.id===e.currentTarget.dataset.project);
     if (p) p.materials = p.materials.filter(m=>m.id!==e.currentTarget.dataset.mat);
   }));
-  click('[data-action="add-material"]', (e)=> openPrompt({
-    title:'Nouvel article',
-    fields:[{label:'Nom', value:''}],
-    onSubmit:([name])=>{
-      if(!name) return;
-      mutate(s=>{ const p = s.projects.find(p=>p.id===e.currentTarget.dataset.project); if(p) p.materials.push({ id:uid(), name, bought:false }); });
-    }
-  }));
+  const champsArticle = (m)=> [
+    {label:'Nom', value:echapper(m.name)}, {label:'Quantité', value:echapper(m.qty)},
+    {label:'Prix total (€)', value:m.price ?? '', placeholder:'ex : 24,90'}, {label:'Lien du produit', value:echapper(m.link), placeholder:'https://…'},
+  ];
+  const remplirArticle = (m, [name, qty, price, link])=>{
+    const n = parseFloat(String(price).replace(/\s/g,'').replace(',', '.'));
+    Object.assign(m, { name:name.trim(), qty:qty.trim(), price:n >= 0 ? n : null, link:adresseSure(link), linkToCheck:false });
+  };
+  click('[data-action="add-material"]', (e)=>{
+    const id = e.currentTarget.dataset.project;
+    openPrompt({ title:'Nouvel article', fields:champsArticle({}), onSubmit:(v)=>{
+      if(!v[0].trim()) return;
+      mutate(s=>{ const p = s.projects.find(p=>p.id===id); if(p){ const m = { id:uid(), bought:false }; remplirArticle(m, v); p.materials.push(m); } });
+    }});
+  });
+  click('[data-action="edit-material"]', (e)=>{
+    const { project, mat } = e.currentTarget.dataset;
+    const trouver = (s)=> s.projects.find(p=>p.id===project)?.materials.find(m=>m.id===mat);
+    if (!trouver(state)) return;
+    openPrompt({ title:'Modifier l\'article', fields:champsArticle(trouver(state)), onSubmit:(v)=>{
+      if(!v[0].trim()) return;
+      mutate(s=>{ const m = trouver(s); if(m) remplirArticle(m, v); });
+    }});
+  });
+  click('[data-action="import-project"]', (e)=> openImportProject(e.currentTarget.dataset.id));
+  click('[data-action="toggle-step"]', (e)=>{
+    const { project, step } = e.currentTarget.dataset;
+    mutate(s=>{ const x = s.projects.find(p=>p.id===project)?.steps.find(x=>x.id===step); if (!x) return;
+      x.done = !x.done;
+      const n = s.tasks.findIndex(t=>t.id===x.taskId);
+      if (x.done && n > -1){
+        const [t] = s.tasks.splice(n, 1);
+        s.completedLog.push({ person:t.assignee || currentUserId, date:todayISO(), detail:t.title, category:t.category, weight:t.weight||2 });
+      }
+      if (!x.done) x.taskId = null; // redevient à faire : peut repartir dans les tâches
+    });
+  });
+  click('[data-action="delete-step"]', (e)=>{
+    const { project, step } = e.currentTarget.dataset;
+    mutate(s=>{ const p = s.projects.find(p=>p.id===project); if (p) p.steps = p.steps.filter(x=>x.id!==step); });
+  });
+  click('[data-action="settle-question"]', (e)=>{
+    const { project, index } = e.currentTarget.dataset;
+    mutate(s=> s.projects.find(p=>p.id===project)?.questions.splice(Number(index), 1));
+  });
+  click('[data-action="plan-project"]', (e)=>{
+    const id = e.currentTarget.dataset.id;
+    openPrompt({
+      title:'Faire le planning',
+      fields:[
+        {label:'À partir du', type:'date', value:todayISO()},
+        {label:'Quels jours ?', type:'select', options:[{value:'weekend',label:'Samedi et dimanche'},{value:'samedi',label:'Samedi seulement'},{value:'tous',label:'Tous les jours'}]},
+        {label:'Heures par jour au plus', type:'number', value:4},
+      ],
+      onSubmit:([debut, jours, heures])=>{
+        if (!debut) return;
+        mutate(s=>{
+          const p = s.projects.find(p=>p.id===id); if (!p) return;
+          planifier(p.steps, { debut, jours, heures:Math.min(12, Number(heures) || 4) });
+          // Les étapes déjà passées dans les tâches de la maison suivent la nouvelle date.
+          p.steps.forEach(x=>{ const t = x.taskId && s.tasks.find(t=>t.id===x.taskId); if (t && !x.done) t.dueDate = x.date; });
+        });
+      }
+    });
+  });
+  click('[data-action="project-to-tasks"]', (e)=>{
+    const id = e.currentTarget.dataset.id;
+    mutate(s=>{
+      const p = s.projects.find(p=>p.id===id); if (!p) return;
+      p.steps.filter(x=> x.date && !x.done && !x.taskId).forEach(x=>{
+        x.taskId = uid();
+        s.tasks.push({ id:x.taskId, title:`${x.title} (${p.name})`, category:'Bricolage', weight:x.minutes <= 30 ? 1 : x.minutes <= 90 ? 2 : 3, assignee:currentUserId, dueDate:x.date, log:[] });
+      });
+    });
+  });
 
   // Audit
   click('[data-action="audit-generate"]', ()=>{ if(!auditBusy) generateAuditQuestions(); });

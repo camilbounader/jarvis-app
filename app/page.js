@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { aRevoir, appliquerTri, remettre, creerProjetPergola, pergolaAFaire, PROJET_PERGOLA } from "../lib/tri";
 import { CONSIGNE, DEMANDE_GEMINI, adresseSure, ajouterAuProjet, bilan, duree, lireProjet, memoire, planifier } from "../lib/projet";
+import { PERIODES, TYPES, parMois } from "../lib/contrat";
 
 export default function Home() {
   useEffect(() => {
@@ -1854,9 +1855,77 @@ function renderWeekGrid(weekDays){
    COFFRE-FORT DOCUMENTAIRE
    ========================================================================= */
 
+// Contrats et papiers reçus : dans la base, à part de l'état de la maison (lib/coffre.js).
+let coffre = null, coffreErreur = '';
+async function chargerCoffre(demande){
+  try{
+    const res = await fetch('/api/coffre', demande ? { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(demande) } : undefined);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.erreur || `HTTP ${res.status}`);
+    coffre = data; coffreErreur = '';
+  }catch(e){ console.error('Coffre-fort', e); coffreErreur = 'Le coffre-fort ne répond pas. Réessaie dans un instant.'; }
+  if (currentModule === 'documents') render();
+}
+// Envoie un fichier au coffre-fort et renvoie son adresse, ou null après avoir prévenu.
+async function garderFichier(file, nom, contrat){
+  try{
+    let corps = file;
+    if (file.type.startsWith('image/')) corps = await (await fetch(await resizeImage(file, 1800))).blob();
+    if (corps.size > 4.2e6){ alert('Ce fichier est trop lourd (4 Mo au plus).'); return null; }
+    const res = await fetch(`/api/papier?${new URLSearchParams({ nom, ...(contrat ? { contrat } : {}) })}`, { method:'POST', body:corps });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.erreur);
+    return data.url;
+  }catch(e){ console.error('Papier', e); alert(e.message || "Ce papier n'a pas pu être gardé. Réessaie."); return null; }
+}
+const lienPublic = (u)=> /\.public\.blob\.vercel-storage\.com\//.test(u || '');
+
+function renderPapier(x){
+  return `<span class="flex items-center gap-2 text-sm"><a href="/api/papier/${x.id}" target="_blank" class="flex-1 min-w-0 truncate text-[var(--cyan)] underline">${echapper(x.nom)}</a>
+    <button data-action="papier-supprimer" data-id="${x.id}" aria-label="Supprimer ${echapper(x.nom)}" class="text-[var(--text-mid)] hover:text-[var(--red)] px-2">✕</button></span>`;
+}
+
+function renderCoffre(){
+  const euros = (n)=> n.toLocaleString('fr-FR', { style:'currency', currency:'EUR' });
+  const publics = state.documents.filter(d=>lienPublic(d.file)).length, recus = (coffre?.papiers || []).filter(x=> x.recu && !x.contrat);
+  const total = (coffre?.contrats || []).reduce((t, c)=> t + parMois(c), 0);
+  return `
+  ${publics ? `
+  <div class="panel rounded-lg p-4 mb-6 border-l-2" style="border-left-color:var(--amber)">
+    <p class="text-sm mb-3">${publics} papier${publics>1?'s s\'ouvrent':' s\'ouvre'} sans mot de passe si quelqu'un a le lien.</p>
+    <button data-action="abriter" class="btn-primary text-sm px-4 py-2 rounded">Mettre à l'abri</button>
+  </div>` : ''}
+  <section class="mb-8">
+    <div class="flex flex-wrap items-center gap-2 mb-2">
+      <h2 class="font-hud text-lg font-700 flex-1">Contrats de la maison</h2>
+      <button data-action="contrat" class="btn-ghost text-xs px-3 py-2 rounded">Ajouter un contrat</button>
+    </div>
+    ${coffreErreur ? `<p role="alert" class="text-sm text-[var(--red)] mb-2">${coffreErreur}</p>` : ''}
+    ${!coffre ? (coffreErreur ? '' : '<p class="text-sm text-[var(--text-mid)]">Lecture en cours…</p>') : !coffre.contrats.length ? '<p class="text-sm text-[var(--text-mid)]">Aucun contrat. Ajoute l\'énergie, l\'eau ou l\'assurance.</p>' : `
+    <p class="text-sm text-[var(--text-mid)] mb-3">Environ ${euros(total)} par mois pour toute la maison</p>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${coffre.contrats.map(c=>`
+      <div class="panel rounded-lg p-4">
+        <div class="font-semibold text-sm break-words">${echapper(c.nom)}</div>
+        <div class="text-xs text-[var(--text-mid)]">${TYPES[c.type]}</div>
+        <div class="text-sm mt-2">${c.total ? `${euros(c.total)} ${PERIODES[c.periodicite][0]}` : 'Prix à compléter'}</div>
+        ${c.echeance ? `<div class="text-xs text-[var(--text-mid)]">Se termine ou se renouvelle le ${fmtDate(c.echeance)}</div>` : ''}
+        ${c.note ? `<div class="text-xs text-[var(--text-mid)] mt-1 break-words">${echapper(c.note)}</div>` : ''}
+        <div class="space-y-1 my-2">${coffre.papiers.filter(x=>x.contrat===c.id).map(renderPapier).join('')}</div>
+        <div class="flex flex-wrap gap-2">
+          <label class="btn-ghost text-xs px-3 py-2 rounded cursor-pointer">Joindre un papier<input type="file" accept="image/*,application/pdf" class="hidden" data-action="contrat-papier" data-id="${echapper(c.id)}"></label>
+          <button data-action="contrat" data-id="${echapper(c.id)}" class="btn-ghost text-xs px-3 py-2 rounded">Modifier</button>
+          <button data-action="contrat-supprimer" data-id="${echapper(c.id)}" class="btn-ghost text-xs px-3 py-2 rounded text-[var(--red)]">Supprimer</button>
+        </div>
+      </div>`).join('')}
+    </div>`}
+  </section>
+  ${recus.length ? `<section class="mb-8"><h2 class="font-hud text-lg font-700 mb-2">Papiers reçus</h2><div class="panel rounded-lg p-4 space-y-2">${recus.map(renderPapier).join('')}</div></section>` : ''}`;
+}
+
 function renderDocuments(){
   return `
-  <div class="flex items-center justify-between mb-6">
+  <div class="flex flex-wrap gap-3 items-center justify-between mb-6">
     <div>
       <div class="text-[11px] font-mono text-[var(--text-low)] tracking-widest">ARCHIVES</div>
       <h1 class="font-hud text-2xl md:text-3xl font-700">Coffre-fort documentaire</h1>
@@ -1864,9 +1933,8 @@ function renderDocuments(){
     <button data-action="add-doc" class="btn-primary text-sm px-4 py-2 rounded-md">+ Ajouter un document</button>
   </div>
 
-  <div class="text-[10px] text-[var(--text-low)] font-mono mb-4">
-    Fichiers légers (images, PDF < ~1,5 Mo) stockés directement. Pour de gros volumes en production, prévoir un vrai stockage (Drive, S3) — le prototype garde tout dans le stockage local de l'app.
-  </div>
+  ${renderCoffre()}
+  <h2 class="font-hud text-lg font-700 mb-2">Papiers</h2>
 
   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
     ${state.documents.map(d=>`
@@ -3579,11 +3647,49 @@ click('[data-action="add-event"]', ()=> openPrompt({
     el.addEventListener('change', async (e)=>{
       const file = e.target.files[0]; if(!file) return;
       if (file.size > 4*1024*1024){ alert("Fichier trop volumineux (max ~4 Mo par fichier dans ce prototype)."); return; }
-      const isImage = file.type.startsWith('image/');
-      const dataUrl = isImage ? await resizeImage(file, 1600) : await fileToDataURL(file);
-      const key = await storePhoto(dataUrl);
-      mutate(s=>{ const d = s.documents.find(d=>d.id===e.target.dataset.id); if(d){ d.file = key; d.fileType = file.type; } });
+      const id = e.target.dataset.id, url = await garderFichier(file, state.documents.find(d=>d.id===id)?.name || file.name);
+      if (url) mutate(s=>{ const d = s.documents.find(d=>d.id===id); if(d){ d.file = url; d.fileType = file.type; } });
     });
+  });
+  if (currentModule === 'documents' && !coffre && !coffreErreur) chargerCoffre();
+  click('[data-action="contrat"]', (e)=>{
+    const id = e.currentTarget.dataset.id, c = coffre?.contrats.find(c=>c.id===id) || {};
+    // La valeur actuelle en premier : openPrompt choisit toujours la première option.
+    const options = (o, v)=> Object.entries(o).sort(([a],[b])=> (b===v)-(a===v)).map(([value, l])=>({ value, label:Array.isArray(l) ? l[0] : l }));
+    openPrompt({
+      title:id ? 'Modifier le contrat' : 'Nouveau contrat',
+      fields:[
+        {label:'Quoi ?', type:'select', options:options(TYPES, c.type)}, {label:'Chez qui ?', value:echapper(c.nom), placeholder:'ex : EDF'},
+        {label:'Prix pour toute la maison (€)', value:c.total ?? ''}, {label:'Ce prix est', type:'select', options:options(PERIODES, c.periodicite || 'mensuel')},
+        {label:'Fin ou renouvellement', type:'date', value:c.echeance || ''}, {label:'Note', value:echapper(c.note), placeholder:'ex : au nom de Luc'},
+      ],
+      onSubmit:([type, nom, total, periodicite, echeance, note])=> chargerCoffre({ action:'contrat', id, contrat:{ type, nom, total, periodicite, echeance, note } }),
+    });
+  });
+  click('[data-action="contrat-supprimer"]', (e)=>{ if (confirm('Supprimer ce contrat ? Ses papiers restent dans le coffre-fort.')) chargerCoffre({ action:'supprimer-contrat', id:e.currentTarget.dataset.id }); });
+  click('[data-action="papier-supprimer"]', (e)=>{ if (confirm('Supprimer ce papier pour de bon ?')) chargerCoffre({ action:'supprimer-papier', id:e.currentTarget.dataset.id }); });
+  change('[data-action="contrat-papier"]', async (e)=>{
+    const file = e.currentTarget.files[0], id = e.currentTarget.dataset.id;
+    if (file && await garderFichier(file, file.name, id)) chargerCoffre();
+  });
+  click('[data-action="abriter"]', async (e)=>{
+    e.currentTarget.disabled = true; e.currentTarget.textContent = 'En cours…';
+    let rates = 0;
+    for (const { id, file, name } of state.documents.filter(d=>lienPublic(d.file)).map(d=>({ ...d }))){
+      try{
+        const res = await fetch('/api/papier/abriter', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url:file, nom:name }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.erreur);
+        const d = state.documents.find(d=>d.id===id);
+        if (!d || d.file !== file) continue;
+        d.file = data.url; aEnregistrer = true;
+        await flushSave();
+        if (aEnregistrer) throw new Error('nouvelle adresse non enregistrée');
+        await deletePhoto(file); // l'ancienne copie publique, une fois la nouvelle enregistrée
+      }catch(err){ console.error('Mise à l\'abri', name, err); rates++; }
+    }
+    render();
+    if (rates) alert(`${rates} papier(s) n'ont pas pu être mis à l'abri. Réessaie dans un instant.`);
   });
   click('[data-action="view-doc"]', (e)=>{
     const d = state.documents.find(d=>d.id===e.currentTarget.dataset.id);

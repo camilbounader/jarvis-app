@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { aRevoir, appliquerTri, remettre, creerProjetPergola, pergolaAFaire, PROJET_PERGOLA } from "../lib/tri";
 
 export default function Home() {
   useEffect(() => {
@@ -246,6 +247,9 @@ function seedState(){
     observations: [],
     // Projets — proposés par JARVIS ou créés manuellement, avec chat dédié et liste de matériel
     projects: [],
+    // Grand tri : éléments retirés (récupérables) et éléments que l'on a choisi de garder
+    archive: [],
+    triGardes: [],
     // Tâches récurrentes — intervalle adapté dynamiquement selon la météo (chaleur/sécheresse)
     // pour certaines catégories (arrosage, poubelles). N'apparaissent en tâche que si en retard.
     recurringTasks: [
@@ -279,6 +283,7 @@ function seedState(){
 
 let state = null;
 let saveTimer = null;
+let aEnregistrer = false; // vrai s'il reste une modification à envoyer au serveur
 
 // Fusionne un état chargé (potentiellement ancien) avec les clés par défaut
 // pour éviter les crashs quand de nouveaux champs sont ajoutés à l'app.
@@ -404,7 +409,7 @@ function startPolling(){
       console.log('🔄 Poll reçu:', new Date().toLocaleTimeString());
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
       const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
-      if (data.value && !document.querySelector('.modal-backdrop') && !isTyping){
+      if (data.value && !aEnregistrer && !document.querySelector('.modal-backdrop') && !isTyping){
         state = hydrateState(JSON.parse(data.value));
         render();
       }
@@ -413,13 +418,16 @@ function startPolling(){
 }
 
 function saveState(){
+  aEnregistrer = true;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(()=> flushSave(), 250);
 }
 
 async function flushSave(){
   clearTimeout(saveTimer);
-  if (!state) return; // rien de chargé : ne pas écraser les données enregistrées
+  // Rien de chargé ou rien de modifié ici : ne pas écraser ce qu'un autre appareil a enregistré.
+  if (!state || !aEnregistrer) return;
+  aEnregistrer = false;
   console.log('💾 Sauvegarde envoyée:', new Date().toLocaleTimeString());
   try{
     const res = await fetchState({
@@ -427,12 +435,13 @@ async function flushSave(){
       body: JSON.stringify({ value: JSON.stringify(state) })
     });
     if (!res.ok){
+      aEnregistrer = true;
       const err = await res.text();
       console.error('❌ Sauvegarde refusée par le serveur:', res.status, err);
     } else {
       console.log('✅ Sauvegarde confirmée par le serveur');
     }
-  }catch(e){ console.error('❌ Erreur réseau lors de la sauvegarde:', e); }
+  }catch(e){ aEnregistrer = true; console.error('❌ Erreur réseau lors de la sauvegarde:', e); }
 }
 
 if (typeof window !== 'undefined'){
@@ -719,6 +728,7 @@ function renderModule(){
     case 'documents': return renderDocuments();
     case 'jarvis': return renderJarvisChat();
     case 'settings': return renderSettings();
+    case 'tri': return renderTri();
     default: return '';
   }
 }
@@ -748,6 +758,8 @@ function renderDashboard(){
       <div class="font-mono text-xs text-[var(--text-mid)]">${new Date().toLocaleDateString('fr-FR',{weekday:'long', day:'numeric', month:'long'})}</div>
     </div>
   </div>
+
+  ${renderTriCard()}
 
   <!-- Alertes — en premier -->
   <div id="alerts-section" class="mb-6">
@@ -1928,6 +1940,10 @@ function renderSettings(){
     </div>
   </div>
   <div class="panel rounded-lg p-4 mb-4">
+    <div class="badge text-[var(--text-low)] mb-3">LE GRAND TRI</div>
+    <button data-nav="tri" class="btn-ghost text-xs px-3 py-1.5 rounded">Revoir les données et remettre ce qui a été retiré</button>
+  </div>
+  <div class="panel rounded-lg p-4 mb-4">
     <div class="badge text-[var(--text-low)] mb-3">ACCÈS</div>
     <form method="post" action="/api/deconnexion">
       <button type="submit" class="btn-ghost text-xs px-3 py-1.5 rounded text-[var(--red)]">Se déconnecter de JARVIS sur cet appareil</button>
@@ -1952,12 +1968,12 @@ function renderSettings(){
 
 function renderJarvisChat(){
   return `
-  <div class="mb-4 flex items-center justify-between">
+  <div class="mb-4 flex flex-wrap gap-3 items-center justify-between">
     <div>
       <div class="text-[11px] font-mono text-[var(--text-low)] tracking-widest">ASSISTANT</div>
       <h1 class="font-hud text-2xl md:text-3xl font-700">JARVIS</h1>
     </div>
-    <div class="flex gap-2">
+    <div class="flex flex-wrap gap-2">
       <button data-action="jarvis-tab" data-tab="chat" class="${jarvisTab==='chat'?'btn-primary':'btn-ghost'} text-xs px-3 py-1.5 rounded-full">Discussion</button>
       ${jarvisTab==='chat' ? `<button data-action="clear-chat" class="btn-ghost text-xs px-3 py-1.5 rounded-full text-[var(--red)]">🗑 Vider</button>` : ''}
       <button data-action="jarvis-tab" data-tab="projects" class="${jarvisTab==='projects'?'btn-primary':'btn-ghost'} text-xs px-3 py-1.5 rounded-full">Projets</button>
@@ -1994,7 +2010,7 @@ function renderChatTab(){
         📷<input type="file" accept="image/*" multiple class="hidden" data-action="jarvis-image">
       </label>
       <input id="jarvis-input" type="text" placeholder="Ex: Les plants de tomates sont morts, on en a plus..."
-        class="flex-1 rounded-md px-3 py-2 text-sm" data-action="jarvis-input-field">
+        class="flex-1 min-w-0 rounded-md px-3 py-2 text-sm" data-action="jarvis-input-field">
       <button data-action="jarvis-send" class="btn-primary rounded-md px-4 text-sm">Envoyer</button>
     </div>
     <div class="text-[10px] text-[var(--text-low)] font-mono mt-2">
@@ -2058,7 +2074,7 @@ function renderProjectsTab(){
 function renderProjectDetail(p){
   return `
   <button data-action="close-project" class="text-xs text-[var(--cyan)] hover:underline mb-3">← Tous les projets</button>
-  <div class="flex items-center justify-between mb-4">
+  <div class="flex flex-wrap gap-3 items-center justify-between mb-4">
     <h2 class="font-hud text-xl font-700">${p.name}</h2>
     <div class="flex gap-2">
       <button data-action="rename-project" data-id="${p.id}" class="btn-ghost text-xs px-3 py-1.5 rounded">Renommer</button>
@@ -2077,7 +2093,7 @@ function renderProjectDetail(p){
         ${projectChatBusy ? `<div class="text-xs text-[var(--text-low)] font-mono">JARVIS réfléchit…</div>` : ''}
       </div>
       <div class="flex gap-2">
-        <input id="project-input" type="text" placeholder="Discutez du projet avec JARVIS…" class="flex-1 rounded-md px-3 py-2 text-sm">
+        <input id="project-input" type="text" placeholder="Discutez du projet avec JARVIS…" class="flex-1 min-w-0 rounded-md px-3 py-2 text-sm">
         <button data-action="project-send" data-id="${p.id}" class="btn-primary rounded-md px-4 text-sm">Envoyer</button>
       </div>
     </div>
@@ -2689,6 +2705,103 @@ function resizeImage(file, maxDim=600){
    Handlers
    ========================================================================= */
 
+/* =========================================================================
+   LE GRAND TRI — revoir les vieilles données, sans rien perdre (lib/tri.js)
+   ========================================================================= */
+
+let triChoix = {}; // { [cle]: true = retirer, false = garder } ; sinon, le choix proposé
+
+function echapper(t){ return String(t ?? '').replace(/[&<>"']/g, c=> `&#${c.charCodeAt(0)};`); }
+
+function renderTriCard(){
+  const n = aRevoir(state, todayISO()).length + (pergolaAFaire(state) ? 1 : 0);
+  if (!n) return '';
+  return `
+  <button data-nav="tri" class="panel rounded-lg p-4 mb-6 w-full text-left flex items-center gap-3 border-l-2" style="border-left-color:var(--cyan)">
+    <span class="flex-1">
+      <span class="block font-semibold text-sm">Le grand tri</span>
+      <span class="block text-xs text-[var(--text-mid)] mt-0.5">${n} chose${n>1?'s':''} à revoir dans les données de la maison</span>
+    </span>
+    <span class="text-xs text-[var(--cyan)]">Commencer →</span>
+  </button>`;
+}
+
+const TRI_GROUPES = [
+  ['potager', 'Le potager est terminé'],
+  ['pergola', 'La pergola'],
+  ['date', 'C\'est passé'],
+  ['doute', 'Toujours d\'actualité ?'],
+];
+
+function renderTri(){
+  const liste = aRevoir(state, todayISO());
+  const retirer = liste.filter(x=> triChoix[x.cle] ?? x.retirer).length;
+  const h = state.house;
+  return `
+  <div class="mb-6">
+    <button data-nav="dashboard" class="text-xs text-[var(--cyan)] hover:underline mb-3">← Tableau de bord</button>
+    <h1 class="font-hud text-2xl md:text-3xl font-700">Le grand tri</h1>
+    <p class="text-sm text-[var(--text-mid)] mt-1">Coche ce qu'il faut retirer. Rien n'est effacé : tu peux tout remettre en bas de cette page.</p>
+  </div>
+
+  ${pergolaAFaire(state) ? `
+  <div class="panel rounded-lg p-4 mb-6">
+    <div class="font-semibold text-sm">Pergola : protéger la canisse de la pluie</div>
+    <p class="text-xs text-[var(--text-mid)] mt-1 mb-3">La canisse est en partie réparée. Je crée un projet pour l'abriter, avec sa liste d'achats.</p>
+    <div class="flex gap-2 flex-wrap">
+      <button data-action="tri-pergola" class="btn-primary text-sm px-4 py-2 rounded">Créer le projet</button>
+      <button data-action="tri-pergola-non" class="btn-ghost text-sm px-4 py-2 rounded">Non merci</button>
+    </div>
+  </div>` : ''}
+
+  ${liste.length ? TRI_GROUPES.map(([id, titre])=>{
+    const l = liste.filter(x=>x.groupe===id);
+    return l.length ? `
+    <section class="mb-6">
+      <h2 class="font-hud text-lg font-700 mb-2">${titre}</h2>
+      <div class="space-y-2">
+        ${l.map(x=>`
+        <label class="panel rounded-lg p-3 flex items-center gap-3 cursor-pointer">
+          <input type="checkbox" data-action="tri-choix" data-cle="${echapper(x.cle)}" ${(triChoix[x.cle] ?? x.retirer) ? 'checked' : ''} class="w-5 h-5 shrink-0 accent-[var(--cyan)]">
+          <span class="flex-1 min-w-0">
+            <span class="block text-sm break-words">${echapper(x.titre)}</span>
+            <span class="block text-xs text-[var(--text-mid)]">${x.type} · ${x.detail}${x.date ? `, ${fmtDate(x.date)}` : ''}</span>
+          </span>
+        </label>`).join('')}
+      </div>
+    </section>` : '';
+  }).join('') + `
+    <button data-action="tri-valider" class="btn-primary text-sm px-4 py-3 rounded w-full sm:w-auto mb-8">Retirer ${retirer}, garder ${liste.length - retirer}</button>`
+  : `<div class="panel rounded-lg p-4 mb-8 text-sm">Tout est à jour, rien à trier.</div>`}
+
+  <section class="mb-8">
+    <h2 class="font-hud text-lg font-700 mb-2">La maison</h2>
+    <div class="panel rounded-lg p-4 space-y-4 text-sm">
+      <label class="block">Dernier entretien de la chaudière
+        <input type="date" data-action="tri-chaudiere" max="${todayISO()}" value="${echapper(h.dernierEntretienChaudiere)}" class="block mt-1 rounded px-2 py-2">
+        <span class="block text-xs text-[var(--text-mid)] mt-1">Au départ, cette date était un exemple. Mets la vraie pour que l'alerte soit juste.</span>
+      </label>
+      <label class="flex items-center gap-3">
+        <input type="checkbox" data-action="tri-solaires" ${h.solairesRaccordes ? 'checked' : ''} class="w-5 h-5 accent-[var(--cyan)]">
+        Les panneaux solaires sont raccordés
+      </label>
+    </div>
+  </section>
+
+  ${state.archive.length ? `
+  <details class="mb-8">
+    <summary class="cursor-pointer text-sm text-[var(--cyan)]">Ce qui a été retiré (${state.archive.length})</summary>
+    <div class="space-y-2 mt-3">
+      ${[...state.archive].reverse().map(a=>`
+      <div class="panel rounded-lg p-3 flex items-center gap-3">
+        <div class="flex-1 min-w-0"><div class="text-sm break-words">${echapper(a.titre)}</div><div class="text-xs text-[var(--text-mid)]">${a.type} · retiré le ${fmtDate(a.le)}</div></div>
+        <button data-action="tri-remettre" data-cle="${echapper(a.cle)}" class="btn-ghost text-xs px-3 py-2 rounded">Remettre</button>
+      </div>`).join('')}
+    </div>
+  </details>` : ''}
+  `;
+}
+
 function attachHandlers(){
   document.querySelectorAll('[data-nav]').forEach(el=>{
     el.addEventListener('click', ()=>{
@@ -2707,6 +2820,26 @@ function attachHandlers(){
     if (el) el.scrollIntoView({ behavior:'smooth', block:'start' });
   });
   change('[data-action="select-current-user"]', (e)=>{ currentUserId = e.currentTarget.value; render(); });
+
+  // Le grand tri
+  change('[data-action="tri-choix"]', (e)=>{ triChoix[e.currentTarget.dataset.cle] = e.currentTarget.checked; render(); });
+  click('[data-action="tri-valider"]', ()=>{
+    // Exactement ce qui est à l'écran, même si les données ont changé entre-temps.
+    const choix = Object.fromEntries([...document.querySelectorAll('[data-action="tri-choix"]')].map(el=> [el.dataset.cle, el.checked]));
+    triChoix = {};
+    mutate(s=> appliquerTri(s, choix, todayISO()));
+    window.scrollTo(0, 0);
+  });
+  click('[data-action="tri-remettre"]', (e)=>{ const cle = e.currentTarget.dataset.cle; mutate(s=> remettre(s, cle)); });
+  click('[data-action="tri-pergola"]', ()=>{
+    mutate(s=> creerProjetPergola(s, uid(), todayISO()));
+    selectedProjectId = state.projects.find(p=> p.name === PROJET_PERGOLA)?.id || null;
+    jarvisTab = 'projects'; currentModule = 'jarvis';
+    render();
+  });
+  click('[data-action="tri-pergola-non"]', ()=> mutate(s=> s.triGardes.push('pergola')));
+  change('[data-action="tri-chaudiere"]', (e)=>{ const d = e.currentTarget.value; if (d && d <= todayISO()) mutate(s=>{ s.house.dernierEntretienChaudiere = d; }); });
+  change('[data-action="tri-solaires"]', (e)=>{ const oui = e.currentTarget.checked; mutate(s=>{ s.house.solairesRaccordes = oui; }); });
 
   // Jardin & Matériel — catégories
   click('[data-action="toggle-category"]', (e)=>{
@@ -3249,6 +3382,7 @@ click('[data-action="toggle-setting"]', (e)=> mutate(s=>{
       try{
         const imported = hydrateState(JSON.parse(text));
         state = imported;
+        aEnregistrer = true;
         flushSave();
         render();
         alert("Import réussi !");
